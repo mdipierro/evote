@@ -90,11 +90,19 @@ def start_callback():
             emails.append((voter,email,subject,body))
         db.commit()
         sender = election.email_sender or mail.settings.sender
-        for voter, to, subject, body in emails:
-            if mail.send(to=to, subject=subject, message=body, sender=sender):
-                db(db.voter.id==voter).update(invited_on=request.now)
-            else:
-                failures.append(to)
+        if USE_MAILGUN:
+            subject = '%s [%s]' % (election.title, election.id)
+            failures = mailgun_batch_send(
+                sender, subject, dict((to, body) for _, to, _, body in emails))
+            for voter, to, subject, body in emails:
+                if to not in failures:
+                    db(db.voter.id==voter).update(invited_on=request.now)
+        else:
+            for voter, to, subject, body in emails:
+                if mail.send(to=to, subject=subject, message=body, sender=sender):
+                    db(db.voter.id==voter).update(invited_on=request.now)
+                else:
+                    failures.append(to)
         if not failures:
             session.flash = T('Emails sent successfully')
             redirect(URL('elections'),client_side=True)
@@ -306,6 +314,43 @@ def email_voter_and_managers(election,voter,ballot,body):
               sender=sender)
     return ret
 
+def mailgun_close_receipts(election, receipts):
+    """Send the non-voters' receipts in one Mailgun batch request.
+
+    receipts: dict {voter email: receipt text}
+    Batch sending cannot attach a different file to each message, so the
+    receipt links to the blank ballot instead of attaching it, and the
+    managers get one summary instead of a copy of every receipt.
+    If Mailgun does not accept the receipts, the transaction is rolled back
+    and the election stays open, so closing can simply be retried.
+    """
+    sender = election.email_sender or mail.settings.sender
+    bodies = dict((to, body.replace('is also attached', 'is at the link above'))
+                  for to, body in receipts.items())
+    failures = mailgun_batch_send(
+        sender, 'Receipt for %s' % election.title, bodies)
+    if failures:
+        db.rollback()
+        session.flash = T('Unable to email %s receipts; the election was NOT closed') % len(failures)
+        redirect(URL('elections'))
+    managers = regex_email.findall(election.managers or '')
+    if managers:
+        summary = message_replace(
+            '{{=title}}\n\n'
+            'The election has been closed.\n'
+            'Receipts were emailed to the {{=count}} voters who did not vote.\n\n'
+            'Results: {{=link_results}}\n'
+            'Ballots: {{=link_ballots}}\n',
+            election_id=election.id,
+            owner_email=election.created_by.email,
+            title=election.title, count=len(bodies),
+            link_results=URL('results',args=election.id,scheme='http'),
+            link_ballots=URL('ballots',args=election.id,scheme='http'))
+        if mailgun_batch_send(sender, 'Closed: %s' % election.title,
+                              dict((m, summary) for m in managers)):
+            return T('Election closed, but the summary email to the managers failed')
+    return 'Election Closed!'
+
 def check_closed(election):
     if election.closed:
         session.flash = T('Election already closed')
@@ -330,6 +375,7 @@ def close_election():
             session.flash = T('Voted corrupted ballots/voter mismatch')
             redirect(URL('elections'))
         owner_email = election.created_by.email
+        receipts = {}
         for i in range(len(voters)):
             voter, ballot = voters[i], ballots[i]
             link = URL('ballot',args=ballot.ballot_uuid,scheme='http')
@@ -338,8 +384,14 @@ def close_election():
                                       owner_email = owner_email,
                                       title=election.title,
                                       signature=ballot.signature,link=link)
-            email_voter_and_managers(election,voter,ballot,body)
+            if USE_MAILGUN:
+                receipts[voter.email] = body
+            else:
+                email_voter_and_managers(election,voter,ballot,body)
             ballot.update_record(assigned=True)
+        closed_message = 'Election Closed!'
+        if USE_MAILGUN:
+            closed_message = mailgun_close_receipts(election, receipts)
         compute_results(election)
         zippath = os.path.join(request.folder,'static','zips')
         if not os.path.exists(zippath):
@@ -361,7 +413,7 @@ def close_election():
         archive.writestr('ballots.csv',str(ballots))
         archive.close()
         election.update_record(closed=True)
-        session.flash = 'Election Closed!'
+        session.flash = closed_message
         redirect(URL('results',args=election.id))
     return dict(dialog=dialog,election=election)
 

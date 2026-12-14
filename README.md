@@ -34,6 +34,21 @@ To deploy at the root of the site (e.g., at http://127.0.0.1:8000/ instead of ht
 
 To deploy E-Vote in production, you may want to go to [web2py.com](http://web2py.com) and learn more about deploying web2py-based applications in general.  If you're in a hurry, see `scripts/setup-*.sh` in the web2py tree.  One common way to deploy web2py applications is with WSGI under Apache HTTPD: in the web2py tree, copy `handlers/wsgihandler.py` to the top level of the tree, and set the appropriate WSGI options in the Apache configuration.  See the [Deployment recipes](http://web2py.com/book/default/chapter/13) chapter in the web2py manual for more.
 
+Sending Email
+-------------
+
+E-Vote sends email through the SMTP server configured in the `[smtp]` section of `private/appconfig.ini`.
+
+Starting an election emails every voter, and closing it emails a receipt to every voter who did not vote (plus a copy to the managers). Over SMTP these messages go out one at a time inside a single web request. With a few hundred voters that can take longer than your web server's request timeout, and the request is killed partway through.
+
+If you have a [Mailgun](https://www.mailgun.com/) account, you can add a `[mailgun]` section to `private/appconfig.ini` (an example is included, commented out). The emails for starting and closing an election are then handed to Mailgun's batch-sending API in one request per 1000 recipients, which takes seconds. This needs the `requests` package (`pip install requests`). In this mode:
+
+* the closing receipts link to each blank ballot instead of attaching it, because batch sending cannot attach a different file to each message;
+* the managers get one summary email when the election is closed, instead of a copy of every receipt;
+* if Mailgun does not accept the receipts, the election is left open and closing can simply be tried again.
+
+Receipts for votes as they are cast, reminders and password emails still go through SMTP.
+
 Administrating E-Vote
 ---------------------
 
