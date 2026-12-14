@@ -196,7 +196,7 @@ def compute_results(election):
 
             # INPORTANT ONLY SUPPORT SIMPLE MAJORITY
             key = name +'/simple-majority/' + ballot.results[name]
-            (name,scheme,value) = key.split('/',3)
+            (name,scheme,value) = key.split('/',2)
             if scheme == 'simple-majority':
                 # counters[key] counts how many times this checkbox was checked
                 counters[key] = counters.get(key,0) + 1
