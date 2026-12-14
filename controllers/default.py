@@ -145,9 +145,18 @@ def reminders_callback():
     failures = []
     emails = []
     fields = []
+    seen = set()
     for email in regex_email.findall(election.voters):
+        # start_callback stores voter emails lowercased; match the same way
+        email = email.lower()
+        if email in seen:
+            continue
+        seen.add(email)
         voter = db(db.voter.election_id==election.id)\
             (db.voter.email==email).select().first()
+        if not voter:
+            # address added to the election after it was started
+            continue
         voter_uuid = voter.voter_uuid
         key = 'voter_%s' % voter.id
         fields.append(Field(key,'boolean',default=not voter.voted,
@@ -170,8 +179,7 @@ def reminders_callback():
         sender = election.email_sender or mail.settings.sender
         for to, subject, body in emails:
             if not mail.send(to=to, subject=subject, message=body, sender=sender):
-
-                failures.append(email)
+                failures.append(to)
         if not failures:
             session.flash = T('Emails sent successfully')
             redirect(URL('elections'),client_side=True)
